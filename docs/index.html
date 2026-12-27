@@ -11,6 +11,8 @@
     <link rel="icon" href="./mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./styles.css" />
     <script defer src="./snapshot.js"></script>
+    <script defer src="./activity.js"></script>
+    <script defer src="./calendar.js"></script>
     <script defer src="./app.js"></script>
   </head>
   <body>
@@ -92,7 +94,7 @@
         <div class="tools">
           <div class="modes" role="group" aria-label="Table view">
             <button data-mode="market">Overview</button><button data-mode="earnings">Financials</button
-            ><button data-mode="owners">Ownership</button>
+            ><button data-mode="owners">Ownership</button><button data-mode="monthly">Monthly</button>
           </div>
           <div class="controls">
             <label class="input"
@@ -118,7 +120,11 @@
             <label class="select"><select id="sector" aria-label="Segment"></select></label>
           </div>
         </div>
+        <section id="activity" class="panel" aria-label="Period comparison" hidden></section>
         <div class="tablebox">
+          <div id="periodNote">
+            Δ FII and Δ DII show changes from June to September 2026 in percentage points.
+          </div>
           <div id="scroll">
             <table aria-label="Electronics stocks">
               <thead></thead>

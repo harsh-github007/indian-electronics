@@ -1,5 +1,30 @@
 'use strict';
 const { stocks, dates, benchmark } = snapshot;
+const calendar = calendarModel(snapshot, activity);
+const query = new URLSearchParams(location.search);
+const pages = { overview: 'market', financials: 'earnings', ownership: 'owners', monthly: 'monthly' };
+const initialView = Object.hasOwn(pages, query.get('view')) ? pages[query.get('view')] : 'market';
+let monthIndex = calendar.months.findIndex((m) => m.id === query.get('month'));
+if (monthIndex === -1) monthIndex = calendar.months.findLastIndex((m) => !m.partial);
+let quarterIndex = query.get('quarter') === '2026-06' ? 0 : 1;
+const cashSource = 'https://trendlyne.com/macro-data/fii-dii/month/cash-month/';
+const nseCalendar =
+  'https://www.nseindia.com/companies-listing/compliance-information-compliance-calendar-main-board';
+const signed = (v, n = 1) => (v == null ? '—' : (v > 0 ? '+' : '') + num(v, n));
+const signedShares = (v) => signed(v, 0);
+const counts = (v) => num(v, 0);
+function syncLink() {
+  const u = new URL(location.href);
+  u.searchParams.set(
+    'view',
+    Object.keys(pages).find((k) => pages[k] === mode)
+  );
+  u.searchParams.delete('month');
+  u.searchParams.delete('quarter');
+  if (mode === 'monthly') u.searchParams.set('month', calendar.months[monthIndex].id);
+  if (mode === 'owners') u.searchParams.set('quarter', calendar.quarters[quarterIndex].id);
+  history.replaceState(null, '', u);
+}
 const $ = (s) => document.querySelector(s);
 const last = (xs) => xs[xs.length - 1];
 const avg = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -46,9 +71,9 @@ try {
 } catch {}
 let saved = false,
   segment = '',
-  mode = 'market',
+  mode = initialView,
   period = '1Y',
-  sort = 'cap',
+  sort = defaultSort(initialView),
   direction = -1,
   visible = [],
   start = 0;
@@ -229,12 +254,19 @@ const common = [
   ['name', 'Company'],
   ['segment', 'Segment'],
 ];
+function defaultSort(view) {
+  return { market: 'cap', earnings: 'revenue', owners: 'move_total', monthly: 'monthlyReturn' }[view];
+}
 function columns() {
   const change = ['change', period + ' return', pct, true];
   if (mode === 'market') {
     const prices = [
       ['price', 'Close', cash],
       ['daily', '1D', pct, true],
+    ];
+    const changes = [
+      ['fiiChange', 'Δ FII', pp, true],
+      ['diiChange', 'Δ DII', pp, true],
     ];
     const stats = [
       ['cap', 'Mkt cap (₹ cr)', cr],
@@ -243,8 +275,8 @@ function columns() {
       ['line', period + ' trend'],
     ];
     return window.matchMedia('(max-width: 700px)').matches
-      ? [common[0], ...prices, ...stats, common[1]]
-      : [...common, ...prices, ...stats];
+      ? [common[0], ...changes, ...prices, ...stats, common[1]]
+      : [...common, ...prices, ...changes, ...stats];
   }
   if (mode === 'earnings')
     return [
@@ -257,17 +289,139 @@ function columns() {
       ['pe', 'P/E', ratio],
       change,
     ];
+  if (mode === 'monthly') {
+    const m = calendar.months[monthIndex];
+    const result = [
+      common[0],
+      ['monthlyReturn', m.partial ? 'MTD return' : 'Return', pct, true],
+      ['excess', 'vs Nifty (pp)', pp, true],
+      ['monthStart', 'Start', cash],
+      ['monthEnd', 'End', cash],
+    ];
+    if (!m.partial) {
+      result.splice(2, 0, ['fundChange', 'Δ MF shares', signedShares, true]);
+      result.push(['fundEnd', 'MF shares', counts], ['fundRate', 'MF change %', pct, true]);
+      if (monthIndex)
+        result.push(['priorReturn', 'Prior return', pct, true], ['returnDelta', 'Δ Return (pp)', pp, true]);
+    }
+    return result;
+  }
   return [
     common[0],
-    ['fii', 'FII %', num],
-    ['fiiChange', 'Δ FII', pp, true],
-    ['dii', 'DII %', num],
-    ['diiChange', 'Δ DII', pp, true],
-    ['mf', 'MF %', num],
-    ['mfChange', 'Δ MF', pp, true],
-    ['total', 'FII + DII %', num],
-    ['totalChange', 'Δ Total', pp, true],
+    ['move_fii', 'Δ FII', pp, true],
+    ['move_dii', 'Δ DII', pp, true],
+    ['quarterReturn', 'Qtr return', pct, true],
+    ['move_total', 'Δ Total', pp, true],
+    ['move_mf', 'Δ MF', pp, true],
+    ['stake_fii', 'FII %', num],
+    ['stake_dii', 'DII %', num],
+    ['stake_mf', 'MF %', num],
+    ['stake_total', 'FII + DII %', num],
   ];
+}
+function prepareComparison() {
+  for (const s of prepared)
+    Object.assign(s, calendar.monthly(s, monthIndex), calendar.quarterly(s, quarterIndex));
+}
+function displayPanel() {
+  $('#periodNote').hidden = mode !== 'market';
+  const el = $('#activity');
+  el.hidden = !['monthly', 'owners'].includes(mode);
+  if (el.hidden) {
+    el.innerHTML = '';
+    return;
+  }
+  const isMonth = mode === 'monthly';
+  const items = isMonth ? calendar.months : calendar.quarters;
+  const i = isMonth ? monthIndex : quarterIndex;
+  const selected = items[i];
+  const selector = `<label class="select"><select aria-label="${isMonth ? 'Reporting month' : 'Reporting quarter'}" id="reportPeriod">${items
+    .map((r, j) => `<option value="${j}" ${j === i ? 'selected' : ''}>${r.label}</option>`)
+    .reverse()
+    .join('')}</select></label>`;
+  if (!isMonth) {
+    const from = last(dates.filter((d) => d <= selected.from));
+    el.innerHTML = `<div class="reportTop"><h2>Quarterly ownership</h2>${selector}</div>
+  <p>Stake changes in percentage points from ${day(selected.from)} to ${day(selected.to)}. The stock return covers ${day(from, false)} to ${day(selected.to)}. Mutual funds are part of DII.</p>`;
+  } else {
+    const m = selected;
+    const funds = prepared.filter((x) => x.fundChange !== null).length;
+    const metric = (label, data, delta) =>
+      `<div class="flowMetric"><span>${label} net · ₹ cr</span><strong class="${tone(data)}">${signed(data)}</strong><small>${m.partial ? 'Month to date' : 'MoM Δ ' + signed(delta) + ' cr'}</small></div>`;
+    el.innerHTML = `<div class="reportTop"><h2>India cash market</h2>${selector}<button id="flowHistory">All months</button></div>
+  <div class="flowGroup">${metric('FII', m.fii, m.fiiChange)}${metric('DII', m.dii, m.diiChange)}
+  <div class="flowMetric"><span>Nifty 50</span><strong class="${tone(m.nifty)}">${pct(m.nifty)}</strong><small>${day(m.from, false)} – ${day(m.to, false)}</small></div></div>
+  <p>${link(cashSource, 'Provisional market flows')} cover all stocks. MoM Δ is the change in net buying from the previous month. ${link(nseCalendar, 'Company FII and DII stakes')} are quarterly.</p>
+  <div class="stockScope"><b>Stock returns</b> · ${day(m.from)} – ${day(m.to)} · ${m.partial ? 'Partial month. Fund disclosures pending.' : funds ? 'Comparable fund balances for ' + funds + ' of ' + prepared.length + ' stocks.' : 'No earlier fund balances to compare.'}</div>`;
+    $('#flowHistory').onclick = flowHistory;
+  }
+  $('#reportPeriod').onchange = (e) => {
+    if (isMonth) monthIndex = Number(e.target.value);
+    else quarterIndex = Number(e.target.value);
+    if (!columns().some((c) => c[0] === sort)) {
+      sort = defaultSort(mode);
+      direction = -1;
+    }
+    syncLink();
+    render();
+    $('#reportPeriod').focus({ preventScroll: true });
+  };
+}
+function flowHistory() {
+  show(
+    'Monthly FII and DII flows',
+    `<p>Provisional India-wide cash trading in ₹ crore. Each change is the difference between two monthly net amounts. Select a month to see stock returns.</p>
+ <div class="wide monthlyHistory"><table aria-label="India monthly cash activity">
+ <thead><tr><th>Month</th><th>FII net</th><th>Δ FII</th><th>DII net</th><th>Δ DII</th><th>Nifty 50</th></tr></thead>
+ <tbody>${calendar.months
+   .map(
+     (m, i) =>
+       `<tr><td><button class="source" data-month="${i}">${m.label}</button></td>${[m.fii, m.fiiChange, m.dii, m.diiChange].map((v) => `<td class="${tone(v)}">${signed(v)}</td>`).join('')}<td class="${tone(m.nifty)}">${pct(m.nifty)}</td></tr>`
+   )
+   .reverse()
+   .join('')}</tbody></table></div>
+ <p class="sub">December runs through ${day(ends)}. Changes are blank for the partial month. ${link(cashSource, 'Source and gross trades')}</p>
+ <button class="primary" id="flowCSV">Export monthly flows</button>`
+  );
+  $('#flowCSV').onclick = () =>
+    saveFile(
+      [
+        'Month',
+        'Return from',
+        'Return to',
+        'Market FII net INR cr',
+        'FII net MoM change INR cr',
+        'Market DII net INR cr',
+        'DII net MoM change INR cr',
+        'Nifty 50 price return %',
+        'Source',
+      ],
+      calendar.months.map((m) => [
+        m.label,
+        m.from,
+        m.to,
+        m.fii,
+        m.fiiChange,
+        m.dii,
+        m.diiChange,
+        m.nifty,
+        cashSource,
+      ]),
+      'market-flows'
+    );
+  $('#inner')
+    .querySelectorAll('[data-month]')
+    .forEach(
+      (b) =>
+        (b.onclick = () => {
+          monthIndex = Number(b.dataset.month);
+          sheet.close();
+          sort = defaultSort('monthly');
+          direction = -1;
+          syncLink();
+          render();
+        })
+    );
 }
 function renderTable() {
   const term = $('#search').value.trim().toLowerCase();
@@ -314,12 +468,12 @@ function renderTable() {
     })
     .join('');
   $('#count').textContent = visible.length + ' of ' + base().length + ' stocks';
-  $('#context').textContent =
-    mode === 'owners'
-      ? '30 Sep 2026 · Changes since 30 Jun in percentage points · MF included in DII'
-      : mode === 'earnings'
-        ? 'Quarter ended 30 Sep 2026 · YoY uses Sep 2025 · P/E uses trailing EPS'
-        : day(dates[start]) + ' – ' + day(ends) + ' · Adjusted price returns';
+  $('#context').textContent = {
+    owners: 'Δ Total = Δ FII + Δ DII · pp = percentage points',
+    earnings: 'Quarter ended 30 Sep 2026 · YoY uses Sep 2025 · P/E uses trailing EPS',
+    market: 'Δ FII & Δ DII in pp · Jun–Sep 2026 · Price return from ' + day(dates[start]),
+    monthly: 'Closing prices in ₹ · Δ MF shares = change in tracked fund balances · — = unavailable',
+  }[mode];
   $('#download').disabled = !visible.length;
   $('#empty').hidden = !!visible.length;
   const noSaved = saved && !watchlist.size;
@@ -346,6 +500,8 @@ function render() {
       .map((name) => `<option>${name}</option>`)
       .join('');
   $('#sector').value = segment;
+  prepareComparison();
+  displayPanel();
   drawOverview();
   renderTable();
 }
@@ -362,6 +518,37 @@ function show(title, html) {
   $('#inner').innerHTML = html;
   if (!sheet.open) sheet.showModal();
   sheet.scrollTop = 0;
+}
+function stockActivity(s) {
+  const data = calendar.history(s),
+    datesAvailable = Object.keys(data).sort();
+  const reports = datesAvailable
+    .map((date, i) => {
+      const curr = data[date],
+        prev = data[datesAvailable[i - 1]];
+      const move = (k) => (prev ? holding(curr, k) - holding(prev, k) : null);
+      const a = i ? dates.findLastIndex((v) => v <= datesAvailable[i - 1]) : -1,
+        b = dates.findLastIndex((v) => v <= date);
+      const ret = a >= 0 ? growth(s.prices[b], s.prices[a]) : null;
+      const events = !['2026-03-31', '2026-06-30', '2026-09-30'].includes(date);
+      return `<tr><td>${link(curr.src, day(date))}${events ? ' *' : ''}</td><td>${num(holding(curr, 'fii'))}%</td><td class="${tone(move('fii'))}">${pp(move('fii'))}</td><td>${num(holding(curr, 'dii'))}%</td><td class="${tone(move('dii'))}">${pp(move('dii'))}</td><td class="${tone(ret)}">${pct(ret)}</td></tr>`;
+    })
+    .reverse()
+    .join('');
+  const portfolio = activity.funds[s.ticker];
+  const fundTable = calendar.months
+    .map((m, i) => {
+      const r = calendar.monthly(s, i);
+      const label =
+        portfolio && r.fundEnd != null ? link(portfolio.url + '?month=' + m.id, m.label) : m.label;
+      return `<tr><td>${label}</td><td class="${tone(r.monthlyReturn)}">${pct(r.monthlyReturn)}</td><td class="${tone(m.nifty)}">${pct(m.nifty)}</td><td>${counts(r.fundEnd)}</td><td class="${tone(r.fundChange)}">${signedShares(r.fundChange)}</td></tr>`;
+    })
+    .reverse()
+    .join('');
+  return `<h3>FII and DII by filing date</h3><div class="wide"><table aria-label="Reported institutional holdings"><thead><tr><th>As of</th><th>FII</th><th>Δ FII</th><th>DII</th><th>Δ DII</th><th>Return</th></tr></thead><tbody>${reports}</tbody></table></div>
+ <p class="sub">Each change in percentage points and stock return runs from the previous filing date. ${datesAvailable.length > 3 ? '* Additional filing outside the quarter-end cycle.' : ''}</p>
+ <h3>Monthly returns and fund balances</h3><div class="wide"><table aria-label="Monthly stock returns and tracked fund holdings"><thead><tr><th>Month</th><th>Return</th><th>Nifty 50</th><th>MF shares</th><th>Δ MF shares</th></tr></thead><tbody>${fundTable}</tbody></table></div>
+ <p class="sub">${portfolio ? 'Select a linked month to see reported portfolios. Fund coverage can change.' : 'No matched monthly fund series.'} A dash marks unavailable comparisons. December ends on 24 Dec 2026.</p>`;
 }
 function detail(s) {
   const entries = [
@@ -389,6 +576,7 @@ function detail(s) {
  <p class="sub">Market cap ₹${cr(s.cap)} cr &nbsp; · &nbsp; Trailing P/E ${ratio(s.pe)} &nbsp; · &nbsp; ${day(ends)}</p>
  <div class="chart" id="detailChart"></div>
  <p class="sub">${s.ticker} in blue · Nifty 50 dashed · ${day(dates[start])} to ${day(ends)}</p>
+ ${['monthly', 'owners'].includes(mode) ? stockActivity(s) : ''}
  <h3>Quarterly financials</h3><p class="sub">${s.basis} · ₹ crore, except EPS in ₹ · Select a period to open its NSE filing.</p>
  <div class="wide"><table aria-label="Quarterly earnings"><thead><tr><th>Period</th><th>Revenue</th><th>PAT</th><th>Net margin</th><th>EPS</th></tr></thead><tbody>
  ${[...s.results]
@@ -402,6 +590,7 @@ function detail(s) {
  <h3>Ownership</h3><div class="wide"><table aria-label="Shareholding changes"><thead><tr><th>Holder</th><th>${link(s.jun.src, 'Jun 2026')}</th><th>${link(s.sep.src, 'Sep 2026')}</th><th>Change (pp)</th></tr></thead><tbody>
  ${entries.map(([key, label]) => `<tr><td>${label}</td><td>${num(holding(s.jun, key))}%</td><td>${num(s[key])}%</td><td class="${tone(s[key + 'Change'])}">${pp(s[key + 'Change'])}</td></tr>`).join('')}</tbody></table></div>
  <p class="sub">Issued shares ${num(s.jun.shares, 0)} in June and ${num(s.sep.shares, 0)} in September (${pct(change)}). Changes in percentages can reflect new issues or reclassifications. ${s.jun.mfDerived || s.sep.mfDerived ? 'An omitted mutual fund line is treated as zero where other categories fully reconcile the domestic total.' : ''}</p>
+ ${!['monthly', 'owners'].includes(mode) ? stockActivity(s) : ''}
  <div class="detailLinks">${link('https://www.nseindia.com/get-quotes/equity?symbol=' + s.ticker, 'NSE quote')} ${link(marketSource, 'Closing prices (ZIP)')} ${link(masterSource, 'Share counts (GZ)')}</div>`
   );
   const btn = $('#saveDetail');
@@ -427,6 +616,8 @@ function methods() {
  <h3>Financials</h3><p>Market capitalisation uses the closing price and issued shares. P/E divides price by the sum of the last four published quarterly basic earnings per share through September 2026. A dash in the P/E column means earnings were zero or negative. Exceptional items remain in earnings.</p>
  <p>Sales and profit compare the September 2026 and September 2025 quarters. PAT is total profit after tax. Net margin divides PAT by revenue from operations. Growth with a non-positive base is omitted. Each company view shows the reporting basis and source filings.</p>
  <h3>Ownership</h3><p>FII covers the foreign institutional category in company filings. DII includes mutual funds, insurers and other domestic institutions. The combined share is FII plus DII. Changes compare 30 June and 30 September 2026 in percentage points. A rising stake alone cannot establish open-market purchases.</p>
+ <h3>Monthly activity</h3><p>The ${link(cashSource, 'market-wide data')} shows provisional FII and DII net buying in ₹ crore. A positive change in monthly flow can also mean less selling. Each stock’s return compares the last trading close of the selected month to the prior month’s closing price. Excess return subtracts the Nifty 50 price return. December is partial.</p>
+ <p>${link('https://mfscanner.com/', 'Monthly fund portfolios')} show reported shares held across tracked schemes. The change uses consecutive month-end balances, including any changes in coverage. Missing funds are never assumed to have sold. Mutual funds are a subset of DII. Company FII and DII changes use only reported ownership dates.</p>
  <h3>Using the screener</h3><p>Select a segment to filter the basket and table. Search narrows the table only. Exports include every metric for visible stocks, in the current sort order. Stars save a watchlist in this browser.</p>
  <h3>Primary sources</h3><div class="detailLinks">${link('https://www.nseindia.com/all-reports', 'NSE daily reports')} ${link(marketSource, '24 Dec close (ZIP)')} ${link(masterSource, 'Share master (GZ)')} ${link('https://www.nseindia.com/companies-listing/corporate-filings-shareholding-pattern', 'Shareholding filings')}</div></div>`
   );
@@ -500,6 +691,83 @@ function download() {
     s.sep.src,
     last(s.results).src,
   ]);
+  const m = calendar.months[monthIndex],
+    q = calendar.quarters[quarterIndex];
+  if (mode === 'monthly') {
+    header.push(
+      'Month',
+      'First close date',
+      'Last close date',
+      'Adjusted prior close INR',
+      'Adjusted end close INR',
+      'Monthly return %',
+      'Nifty 50 %',
+      'Excess return pp',
+      'Prior monthly return %',
+      'Return change pp',
+      'Previous MF shares',
+      'Ending MF shares',
+      'MF share change',
+      'MF balance growth %',
+      'Fund source'
+    );
+    visible.forEach((s, i) =>
+      rows[i].push(
+        m.label,
+        m.from,
+        m.to,
+        s.monthStart,
+        s.monthEnd,
+        s.monthlyReturn,
+        m.nifty,
+        s.excess,
+        s.priorReturn,
+        s.returnDelta,
+        s.fundStart,
+        s.fundEnd,
+        s.fundChange,
+        s.fundRate,
+        s.fundEnd == null ? '' : activity.funds[s.ticker].url + '?month=' + m.id
+      )
+    );
+  }
+  if (mode === 'owners') {
+    header.push(
+      'Selected quarter start holding',
+      'Selected quarter end holding',
+      'Quarter return %',
+      'Selected FII %',
+      'Selected FII change pp',
+      'Selected DII %',
+      'Selected DII change pp',
+      'Selected MF %',
+      'Selected MF change pp',
+      'Selected combined %',
+      'Selected combined change pp',
+      'Opening report',
+      'Closing report'
+    );
+    visible.forEach((s, i) =>
+      rows[i].push(
+        q.from,
+        q.to,
+        s.quarterReturn,
+        s.stake_fii,
+        s.move_fii,
+        s.stake_dii,
+        s.move_dii,
+        s.stake_mf,
+        s.move_mf,
+        s.stake_total,
+        s.move_total,
+        s.ownerFrom.src,
+        s.ownerTo.src
+      )
+    );
+  }
+  saveFile(header, rows, mode === 'monthly' ? m.id : mode === 'owners' ? 'quarter-' + q.id : period);
+}
+function saveFile(header, rows, suffix) {
   const csv = [header, ...rows]
     .map((r) =>
       r
@@ -511,7 +779,7 @@ function download() {
     .join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = 'circuit-atlas-' + ends + '-' + period + '.csv';
+  a.download = 'circuit-atlas-' + ends + '-' + suffix + '.csv';
   document.body.append(a);
   a.click();
   a.remove();
@@ -555,7 +823,8 @@ document.addEventListener('click', (e) => {
     $(`[data-period="${period}"]`).focus({ preventScroll: true });
   } else if (d.mode) {
     mode = d.mode;
-    sort = { market: 'cap', earnings: 'revenue', owners: 'totalChange' }[mode];
+    sort = defaultSort(mode);
+    syncLink();
     direction = -1;
     render();
     $('#scroll').scrollLeft = 0;

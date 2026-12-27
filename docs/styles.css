@@ -1029,3 +1029,195 @@ dialog::backdrop {
     column-gap: 10px;
   }
 }
+#activity {
+  margin: 0 0 14px;
+  padding: 16px 21px;
+}
+#activity p,
+.stockScope {
+  font-size: 0.875rem;
+  color: var(--dim);
+  line-height: 1.55;
+  margin-top: 10px;
+}
+#activity a,
+#flowHistory {
+  color: var(--blue);
+  font-weight: 500;
+}
+#activity a:hover,
+#flowHistory:hover {
+  text-decoration: underline;
+}
+#flowHistory {
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+.reportTop {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.reportTop h2 {
+  margin-right: auto;
+  font-size: 1.04rem;
+}
+#reportPeriod {
+  width: 147px;
+  height: 34px;
+}
+#activity .select:after {
+  top: 11px;
+}
+.flowGroup {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  margin: 14px 0;
+  gap: 20px;
+}
+.flowMetric {
+  display: grid;
+  gap: 4px;
+}
+.flowMetric + .flowMetric {
+  border-left: 1px solid var(--line);
+  padding-left: 24px;
+}
+.flowMetric span {
+  color: var(--dim);
+  font-size: 0.875rem;
+  font-weight: 550;
+}
+.flowMetric strong {
+  font-size: 1.32rem;
+  font-weight: 610;
+  letter-spacing: -0.4px;
+}
+.flowMetric small {
+  font-size: 0.82rem;
+  color: var(--dim);
+}
+.stockScope {
+  border-top: 1px solid var(--sub);
+  padding-top: 10px;
+}
+.stockScope b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.monthlyHistory {
+  margin: 14px 0;
+}
+#inner .monthlyHistory button {
+  padding: 7px 4px;
+}
+#inner .monthlyHistory button:hover {
+  text-decoration-thickness: 2px;
+}
+#directory {
+  scroll-margin-top: 10px;
+}
+#scroll table:has(th:nth-child(10)) :is(th, td):not(:first-child) {
+  padding-inline: 11px;
+}
+@media (max-width: 970px) {
+  .tools {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .controls {
+    flex: 1 1 100%;
+  }
+  .input {
+    flex: 1;
+    min-width: 0;
+  }
+}
+@media (max-width: 700px) {
+  .modes {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: clamp(0.8rem, 3.5vw, 0.94rem);
+  }
+  #activity {
+    padding: 13px 14px;
+  }
+  .reportTop {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .reportTop h2 {
+    flex-basis: 100%;
+  }
+  .flowGroup {
+    grid-template-columns: 1fr 1fr;
+    gap: 13px 9px;
+  }
+  .flowMetric + .flowMetric {
+    padding-left: 10px;
+  }
+  .flowMetric strong {
+    font-size: 1.09rem;
+  }
+  .flowMetric span {
+    font-size: 0.81rem;
+  }
+  .flowMetric small {
+    font-size: 0.76rem;
+  }
+  .flowMetric:last-child {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+    padding: 10px 0 0;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+  }
+  .flowMetric:last-child strong {
+    font-size: 0.94rem;
+  }
+  #activity p,
+  .stockScope {
+    font-size: 0.8125rem;
+  }
+  #reportPeriod {
+    width: 145px;
+  }
+  #flowHistory {
+    margin-left: auto;
+  }
+  .tdname .name {
+    min-width: 90px;
+    max-width: 102px;
+  }
+  #scroll table:has(th:nth-child(10)) :is(th, td):not(:first-child) {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 359px) {
+  .modes {
+    flex-wrap: wrap;
+    height: auto;
+    justify-content: start;
+    gap: 5px 13px;
+  }
+  .modes button {
+    height: 32px;
+  }
+  .flowMetric strong {
+    font-size: 0.96rem;
+  }
+  .flowMetric span {
+    font-size: 0.78rem;
+  }
+}
+#periodNote {
+  color: var(--dim);
+  font-size: 0.83rem;
+  padding: 10px 16px;
+  line-height: 1.45;
+  border-bottom: 1px solid var(--sub);
+}
