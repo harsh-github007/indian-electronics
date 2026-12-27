@@ -51,11 +51,75 @@ function calendarModel(snapshot, activity) {
     };
   }
 
-  const quarters = [
-    { id: '2026-06', from: '2026-03-31', to: '2026-06-30', label: 'Jun 2026' },
-    { id: '2026-09', from: '2026-06-30', to: '2026-09-30', label: 'Sep 2026' },
-  ];
   const history = (s) => ({ ...activity.owners[s.ticker], '2026-06-30': s.jun, '2026-09-30': s.sep });
+  // Keep event-driven disclosures separate from regular quarter-end snapshots.
+  // A new quarter becomes the default only after the whole sample can be compared.
+  const datesByStock = snapshot.stocks.map(history);
+  const quarters = [];
+  for (const to of Object.keys(datesByStock[0]).sort()) {
+    if (!/-(03-31|06-30|09-30|12-31)$/.test(to) || to > dates.at(-1)) continue;
+    const id = to.slice(0, 7);
+    const [y, m] = id.split('-').map(Number);
+    const from = new Date(Date.UTC(y, m - 3, 0)).toISOString().slice(0, 10);
+    if (!monthEnds.has(id) || !monthEnds.has(from.slice(0, 7))) continue;
+    if (
+      !snapshot.stocks.every(
+        (s, i) =>
+          datesByStock[i][to] &&
+          datesByStock[i][from] &&
+          [id, from.slice(0, 7)].every((k) => s.results.some((r) => r.period === k))
+      )
+    )
+      continue;
+    const label = new Date(to + 'T12:00:00Z')
+      .toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' })
+      .replace('Sept ', 'Sep ');
+    quarters.push({ id, from, to, label });
+  }
+  if (!quarters.length) throw new Error('No complete ownership and results comparison.');
+  const latest = quarters.at(-1);
+  const growth = (a, b) => (b > 0 ? 100 * (a / b - 1) : null);
+  function metrics(s, id = latest.id) {
+    const q = quarters.find((item) => item.id === id);
+    const index = s.results.findIndex((r) => r.period === id);
+    const result = s.results[index],
+      prior = s.results.find((r) => r.period === q.from.slice(0, 7));
+    const yearAgo = s.results.find((r) => r.period === String(Number(id.slice(0, 4)) - 1) + id.slice(4));
+    const a = monthEnds.get(q.from.slice(0, 7)),
+      b = monthEnds.get(id);
+    // Historical series are split/bonus adjusted. Use the original per-share
+    // basis with the original quarter-end share count for market value and EPS.
+    const factor = s.ticker === 'SBCL' && q.to < '2026-12-24' ? 3 : 1;
+    const original = (value) => (value == null ? null : Math.round(100 * value * factor) / 100);
+    const price = original(s.prices[b]);
+    const eps = s.results.slice(Math.max(0, index - 3), index + 1).map((r) => original(r.eps));
+    const ttm = eps.length === 4 && eps.every(Number.isFinite) ? eps.reduce((v, x) => v + x, 0) : null;
+    const capital = history(s)[q.to].shares;
+    return {
+      q,
+      result,
+      prior,
+      factor,
+      a,
+      b,
+      priceDate: dates[b],
+      price,
+      cap: (price * capital) / 1e7,
+      daily: priceReturn(s.prices, b - 1, b),
+      ttm,
+      pe: ttm > 0 ? price / ttm : null,
+      eps: original(result.eps),
+      revenue: result.revenue,
+      profit: result.profit,
+      margin: result.revenue > 0 ? (100 * result.profit) / result.revenue : null,
+      salesQoQ: growth(result.revenue, prior.revenue),
+      profitQoQ: growth(result.profit, prior.profit),
+      deltaProfit: result.profit - prior.profit,
+      salesGrowth: growth(result.revenue, yearAgo?.revenue),
+      profitGrowth: growth(result.profit, yearAgo?.profit),
+      line: s.prices.slice(a, b + 1).map((x) => 100 * (x / s.prices[a] - 1)),
+    };
+  }
   function quarterly(s, i) {
     const q = quarters[i],
       data = history(s),
@@ -71,7 +135,7 @@ function calendarModel(snapshot, activity) {
     }
     return changes;
   }
-  return { months, quarters, monthly, quarterly, history };
+  return { months, quarters, latest, monthly, quarterly, history, metrics };
 }
 
 if (typeof module !== 'undefined') module.exports = calendarModel;

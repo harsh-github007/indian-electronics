@@ -115,7 +115,7 @@ for (const s of stocks) {
 assert.equal(study.events.length, 72);
 assert.equal(new Set(study.events.map((e) => e.ticker + e.quarter)).size, 72);
 assert.deepEqual(
-  study.horizons.map((h) => study.sample(h).length),
+  study.horizons.map((h) => study.sample(h, 'all').length),
   [72, 72, 72, 36]
 );
 assert.equal(study.sample(63, '2026-09').length, 0);
@@ -176,13 +176,65 @@ for (const h of study.horizons)
       );
     }
   }
-const both = study.groups(study.sample(21), 'pair').find((g) => g.id === 'bothUp');
+const both = study.groups(study.sample(21, 'all'), 'pair').find((g) => g.id === 'bothUp');
 assert.deepEqual([both.n, both.positive, both.beat], [15, 8, 6]);
 near(both.mean, 0.979397832);
 near(both.median, 2.168466129);
 near(both.excess, -3.395452914);
-const net = study.groups(study.sample(21), 'move_total').find((g) => g.id === 'up');
+const net = study.groups(study.sample(21, 'all'), 'move_total').find((g) => g.id === 'up');
 assert.deepEqual([net.n, net.positive, net.beat], [40, 20, 11]);
 near(net.mean, -0.214961138);
 for (const f of ['analysis.js', 'disclosures.js']) assert.ok(read('index.html').includes('./' + f));
 console.log('Verified all 117 disclosure dates, 72 cases, 252 forward windows and four grouping methods.');
+
+assert.equal(calendar.latest.id, '2026-09');
+assert.deepEqual(
+  study.horizons.map((h) => study.sample(h).length),
+  [36, 36, 36, 0]
+);
+const current = study.sample(21);
+assert.ok(current.every((e) => e.quarter === '2026-09'));
+assert.equal(new Set(current.map((e) => e.ticker)).size, 36);
+const up = study.groups(current, 'pair').find((g) => g.id === 'bothUp');
+assert.deepEqual([up.n, up.positive, up.beat], [6, 3, 1]);
+near(up.mean, 0.2701651207);
+near(up.median, 2.88212086);
+const rising = study.groups(current, 'move_total').find((g) => g.id === 'up');
+assert.deepEqual([rising.n, rising.positive, rising.beat], [22, 11, 2]);
+near(rising.mean, -2.0139295);
+for (const s of stocks) {
+  for (const [index, q] of calendar.quarters.entries()) {
+    const v = calendar.metrics(s, q.id),
+      ownership = calendar.quarterly(s, index);
+    assert.equal(v.priceDate, q.to);
+    assert.equal(v.result.period, q.id);
+    assert.equal(v.prior.period, q.from.slice(0, 7));
+    assert.equal(v.revenue, s.results[index + 3].revenue);
+    assert.equal(v.profit, s.results[index + 3].profit);
+    near(v.salesQoQ, 100 * (v.revenue / v.prior.revenue - 1));
+    if (v.prior.profit > 0) near(v.profitQoQ, 100 * (v.profit / v.prior.profit - 1));
+    else assert.equal(v.profitQoQ, null);
+    near(v.deltaProfit, v.profit - v.prior.profit);
+    near(v.line.at(-1), ownership.quarterReturn);
+    const price = s.prices[dates.indexOf(q.to)] * (s.ticker === 'SBCL' ? 3 : 1);
+    assert.ok(Math.abs(price - v.price) < 0.0001);
+    near(v.cap, (v.price * ownership.ownerTo.shares) / 1e7);
+    if (s.ticker === 'HBLENGINE' && !index) assert.equal(v.ttm, null);
+    else {
+      const eps = s.results.slice(index, index + 4).map((r) => r.eps * (s.ticker === 'SBCL' ? 3 : 1));
+      assert.ok(Math.abs(v.ttm - eps.reduce((x, y) => x + y, 0)) < 0.0001);
+    }
+    if (v.ttm > 0) near(v.pe, v.price / v.ttm);
+    else assert.equal(v.pe, null);
+  }
+  assert.equal(calendar.metrics(s).priceDate, '2026-09-30');
+}
+const noSept = structuredClone(stocks);
+noSept[0].results.pop();
+assert.equal(
+  require('./docs/calendar.js')({ stocks: noSept, dates, benchmark }, activity).latest.id,
+  '2026-06'
+);
+console.log(
+  'Verified default quarter, 36 unique latest comparisons and period-specific metrics in both quarters.'
+);

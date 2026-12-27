@@ -87,7 +87,7 @@ function returnStudy(snapshot, calendar, disclosures) {
       })
       .filter(Boolean);
   }
-  function sample(horizon, quarter = 'all') {
+  function sample(horizon, quarter = calendar.latest.id) {
     return events
       .filter((e) => (quarter === 'all' || e.quarter === quarter) && e.windows[horizon])
       .map((e) => ({ ...e, ...e.windows[horizon] }));

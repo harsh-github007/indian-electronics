@@ -22,14 +22,23 @@ const day = (s, year = true) =>
   });
 const short = (s) => day(s, false);
 const cr = (x) => num(x, 0);
-const cash = (x) => '₹' + num(x);
+const cash = (x) => (x == null ? '—' : '₹' + num(x));
 const ratio = (x) => (x == null ? '—' : num(x, 1) + '×');
 const text = (x) => x;
 const returns = (prices, i) => prices.slice(i).map((x) => 100 * (x / prices[i] - 1));
 const holding = (o, k) => (100 * (k === 'total' ? o.fii + o.dii : o[k])) / o.shares;
 const growth = (a, b) => (b > 0 ? (a / b - 1) * 100 : null);
 const stockCodes = new Set(stocks.map((s) => s.ticker));
-const quarterLabel = (q) => (q === '2026-09' ? 'Jun – Sep 2026' : 'Mar – Jun 2026');
+const quarterOf = (id) => calendar.quarters.find((q) => q.id === id);
+const quarterLabel = (id) => {
+  const q = quarterOf(id);
+  return short(q.from).split(' ')[1] + ' – ' + q.label;
+};
+const latest = calendar.latest.id;
+const fiscalLabel = (id) => {
+  const [year, month] = id.split('-').map(Number);
+  return 'Q' + (month === 3 ? 4 : month / 3 - 1) + ' FY' + String(year + (month > 3 ? 1 : 0)).slice(-2);
+};
 const quarters = calendar.quarters.map((q) => q.id).reverse();
 const periods = { '1W': 7, '1M': 1, '3M': 3, '6M': 6, '1Y': 12 };
 const link = (url, txt) => `<a class="source" target="_blank" rel="noopener" href="${url}">${txt}</a>`;
@@ -47,7 +56,7 @@ const star = (on) =>
 const query = new URLSearchParams(location.search);
 let analysis = query.get('view') === 'analysis';
 let stockQ = quarters.includes(query.get('quarter')) ? query.get('quarter') : quarters[0];
-let studyQ = analysis && quarters.includes(query.get('quarter')) ? stockQ : 'all';
+let studyQ = analysis && query.get('quarter') === 'all' ? 'all' : stockQ;
 let horizon = study.horizons.includes(+query.get('sessions')) ? +query.get('sessions') : 21;
 let grouping = Array.from($('#group').options).some((o) => o.value === query.get('by'))
   ? query.get('by')
@@ -62,27 +71,20 @@ const sorts = [
   { key: 'gain', dir: -1 },
 ];
 const prepared = stocks.map((s) => {
-  const { prices, results } = s,
-    cur = last(results),
-    prev = results[0],
-    price = last(prices),
-    cap = (price * s.shares) / 1e7;
-  const ttm = results.slice(1).reduce((sum, r) => sum + r.eps, 0);
+  const latestPrice = last(s.prices);
+  const { ttm, factor } = calendar.metrics(s);
+  const latestTTM = ttm == null ? null : ttm / factor;
   return {
     ...s,
-    price,
-    cap,
-    ttm,
-    pe: ttm > 0 ? price / ttm : null,
-    daily: growth(price, prices.at(-2)),
-    revenue: cur.revenue,
-    profit: cur.profit,
-    margin: (100 * cur.profit) / cur.revenue,
-    salesGrowth: growth(cur.revenue, prev.revenue),
-    profitGrowth: growth(cur.profit, prev.profit),
+    latestPrice,
+    latestCap: (latestPrice * s.shares) / 1e7,
+    latestPE: latestTTM > 0 ? latestPrice / latestTTM : null,
   };
 });
 const byTicker = new Map(prepared.map((s) => [s.ticker, s]));
+const quarterData = new Map(
+  study.events.map((e) => [e.ticker + e.quarter, calendar.metrics(byTicker.get(e.ticker), e.quarter)])
+);
 function setPeriod(p) {
   period = p;
   const d = new Date(ends + 'T00:00:00Z');
@@ -93,8 +95,8 @@ function setPeriod(p) {
     dates.findLastIndex((v) => v <= d.toISOString().slice(0, 10))
   );
   for (const s of prepared) {
-    s.line = returns(s.prices, start);
-    s.change = last(s.line);
+    s.trailingLine = returns(s.prices, start);
+    s.change = last(s.trailingLine);
   }
 }
 function plot(host, values, label, bench, seriesDates) {
@@ -126,7 +128,7 @@ function plot(host, values, label, bench, seriesDates) {
   for (let k = 0; k < labels; k++) {
     const i = Math.round((k * (N - 1)) / (labels - 1));
     const txt =
-      !analysis && period === '1Y'
+      N > 140
         ? day(seriesDates[i], false).split(' ')[1] + ' ’' + seriesDates[i].slice(2, 4)
         : day(seriesDates[i], false);
     content += `<text x="${x(i)}" y="${h - 4}" text-anchor="${k === 0 ? 'start' : k === labels - 1 ? 'end' : 'middle'}">${txt}</text>`;
@@ -217,7 +219,7 @@ function saveFile(header, rows, suffix) {
     .join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = 'circuit-atlas-' + ends + '-' + suffix + '.csv';
+  a.download = 'circuit-atlas-' + suffix + '.csv';
   document.body.append(a);
   a.click();
   a.remove();
@@ -237,13 +239,22 @@ const mainColumns = [
   ['move_total', 'Δ Total', pp, true, 'Δ FII + Δ DII, in percentage points. Calculated before rounding.'],
 ];
 const optional = [
-  ['price', 'Close', cash],
-  ['daily', '1D', pct, true],
-  ['cap', 'Mkt cap', cr, false, 'Market capitalisation in ₹ crore'],
-  ['pe', 'P/E', ratio],
+  ['price', 'Qtr close', cash, false, 'Closing price on the last trading day of the selected quarter'],
+  ['cap', 'Mkt cap', cr, false, 'Quarter-end share count times quarter-end price, in ₹ crore'],
+  ['pe', 'P/E', ratio, false, 'Quarter-end close divided by four quarters of basic EPS ending that quarter'],
+  ['salesQoQ', 'Sales QoQ', pct, true, 'Revenue change from the preceding quarter'],
+  [
+    'profitQoQ',
+    'PAT QoQ',
+    pct,
+    true,
+    'Net profit change from the preceding quarter. Losses and turnarounds are labelled.',
+  ],
+  ['quarterReturn', 'Qtr return', pct, true, 'Closing price return over the selected ownership quarter'],
+  ['eps', 'Qtr EPS', cash],
+  ['deltaProfit', 'Δ PAT (₹ cr)', (v) => signed(v), true],
   ['salesGrowth', 'Sales YoY', pct, true],
   ['profitGrowth', 'PAT YoY', pct, true],
-  ['change', 'Price return', pct, true],
   ['revenue', 'Sales (₹ cr)', num],
   ['profit', 'PAT (₹ cr)', num],
   ['margin', 'Net margin', share],
@@ -254,12 +265,16 @@ const optional = [
   ['stake_mf', 'MF %', share],
   ['move_mf', 'Δ MF', pp, true],
   ['promoter', 'Promoter %', share],
-  ['quarterReturn', 'Qtr return', pct, true, 'Price return during the ownership quarter'],
+  ['daily', 'Last day of qtr', pct, true],
   ['segment', 'Segment', text],
+  ['latestPrice', 'Latest close', cash],
+  ['latestCap', 'Latest cap (₹ cr)', cr],
+  ['latestPE', 'Latest P/E', ratio],
+  ['change', 'Trailing return', pct, true],
 ];
-const defaults = optional.slice(0, 7).map((c) => c[0]);
+const defaults = optional.slice(0, 6).map((c) => c[0]);
 let enabled = new Set(defaults);
-const chosenKey = 'circuit-atlas-columns-v3';
+const chosenKey = 'circuit-atlas-columns-v4';
 try {
   const prefs = JSON.parse(localStorage.getItem(chosenKey));
   if (Array.isArray(prefs?.columns)) enabled = new Set(prefs.columns);
@@ -273,9 +288,9 @@ function persistColumns() {
 function chooseColumns() {
   show(
     'Choose columns',
-    `<p class="sub">Company, Δ FII, Δ DII and Δ Total always stay visible.</p>
+    `<p class="sub">Company, Δ FII, Δ DII and Δ Total always stay visible. Figures use the selected quarter unless labelled latest or trailing.</p>
  <div class="choices">${optional.map(([k, label]) => `<label><input type="checkbox" value="${k}" ${enabled.has(k) ? 'checked' : ''}>${k === 'cap' ? 'Mkt cap (₹ cr)' : label}</label>`).join('')}</div>
- <div class="chooseduration">Price return period <div id="periods">${Object.keys(periods)
+ <div class="chooseduration">Trailing return to ${day(ends)} <div id="periods">${Object.keys(periods)
    .map((p) => `<button aria-pressed="${period === p}" data-period="${p}">${p}</button>`)
    .join('')}</div></div>
  <div class="choosebottom"><button id="restore">Reset defaults</button><button id="apply" class="primary">Apply</button></div>`
@@ -316,7 +331,7 @@ function columns() {
     ...mainColumns.slice(1),
     ['nifty', 'Nifty 50', pct, true],
     ['excess', 'vs Nifty', pp, true, 'Stock minus benchmark return, in percentage points'],
-    ['quarter', 'Quarter', (q) => (q === '2026-06' ? 'Jun 2026' : 'Sep 2026')],
+    ...(studyQ === 'all' ? [['quarter', 'Quarter', (q) => quarterOf(q).label]] : []),
     ['available', 'Public', short, false, 'Date both filings were available, including revisions'],
     ['startDate', 'Start', short],
     ['endDate', 'End', short],
@@ -328,7 +343,7 @@ function updateLink() {
   u.hash = '';
   if (analysis) {
     u.searchParams.set('view', 'analysis');
-    if (studyQ !== 'all') u.searchParams.set('quarter', studyQ);
+    if (studyQ !== latest) u.searchParams.set('quarter', studyQ);
     if (horizon !== 21) u.searchParams.set('sessions', horizon);
     if (grouping !== 'pair') u.searchParams.set('by', grouping);
   } else if (stockQ !== quarters[0]) u.searchParams.set('quarter', stockQ);
@@ -343,7 +358,12 @@ function sampleRows() {
     (!term || [s.name, s.ticker, s.isin, s.segment].some((v) => v.toLowerCase().includes(term)));
   const source = prepared.filter(valid);
   const ids = new Set(source.map((s) => s.ticker));
-  const join = (e) => ({ ...byTicker.get(e.ticker), ...e, promoter: holding(e.ownerTo, 'promoter') });
+  const join = (e) => ({
+    ...byTicker.get(e.ticker),
+    ...quarterData.get(e.ticker + e.quarter),
+    ...e,
+    promoter: holding(e.ownerTo, 'promoter'),
+  });
   if (!analysis) return study.events.filter((e) => e.quarter === stockQ && ids.has(e.ticker)).map(join);
   const total = source.length * (studyQ === 'all' ? quarters.length : 1);
   const rows = study
@@ -380,7 +400,7 @@ function renderSummary(groups, n, total) {
   const note =
     missing > 0 ? ` ${missing} incomplete ${missing === 1 ? 'window was' : 'windows were'} excluded.` : '';
   const takeaway = focus
-    ? `<b>${focus.label}</b> · The stock gained in ${focus.positive} of ${focus.n} cases and beat the Nifty 50 in ${focus.beat} over ${horizon} sessions.`
+    ? `<b>${focus.label}</b> · Over ${horizon} sessions, ${focus.positive} of ${focus.n} ${studyQ==='all'?'cases':'stocks'} gained and ${focus.beat} beat the Nifty 50.`
     : 'No completed returns for this selection.';
   $('#finding').innerHTML = takeaway + note;
   $('#study').hidden = !total;
@@ -395,7 +415,7 @@ function headerCell([key, label, fmt, colored, title]) {
 }
 function company(s) {
   const on = watchlist.has(s.ticker);
-  const meta = analysis ? (s.quarter === '2026-06' ? 'Jun 2026' : 'Sep 2026') : s.segment;
+  const meta = analysis ? quarterOf(s.quarter).label : s.segment;
   return `<div class="tdname"><button class="star" aria-label="${on ? 'Remove' : 'Save'} ${s.name} ${on ? 'from' : 'to'} watchlist" aria-pressed="${on}" data-save="${s.ticker}">${star(on)}</button>
  <button class="name" data-open="${s.ticker}" title="${s.name} · ${meta}"><span class="long">${s.name}</span><span class="compact">${s.ticker}</span>
  <span class="symbol"><span class="long">${s.ticker}<span class="metaSep"> · </span></span><span class="metadata">${meta}</span></span></button></div>`;
@@ -408,7 +428,17 @@ function row(s, index, cols, max) {
       const shown = fmt(value);
       let content = shown;
       if (key === 'move_total') content = `<div class="total">${bar(value, max)}<b>${shown}</b></div>`;
-      if (key === 'change') content = `<div class="trend">${spark(s.line)}<span>${shown}</span></div>`;
+      if (key === 'profitQoQ' && value == null)
+        content =
+          s.profit > 0
+            ? 'Turnaround'
+            : s.profit === s.prior.profit
+              ? 'Flat'
+              : s.profit > s.prior.profit
+                ? 'Loss shrank'
+                : 'Loss grew';
+      if (key === 'change' || key === 'quarterReturn')
+        content = `<div class="trend">${spark(key === 'change' ? s.trailingLine : s.line)}<span>${shown}</span></div>`;
       return `<td data-col="${key}" class="${colored ? tone(value) : ''}">${content}</td>`;
     })
     .join('')}</tr>`;
@@ -449,9 +479,11 @@ function renderRows() {
 }
 function render() {
   $('#title').textContent = analysis ? 'Returns after disclosure' : 'Indian electronics';
-  $('#asof').textContent = analysis
-    ? 'From the first close after both filings were public'
-    : 'NSE close · ' + day(ends);
+  const q = analysis ? studyQ : stockQ;
+  $('#asof').textContent =
+    q === 'all'
+      ? 'All completed comparisons'
+      : (q === latest ? 'Latest quarter · ' : '') + fiscalLabel(q) + ' · ' + day(quarterOf(q).to);
   document.querySelectorAll('nav button').forEach((b) => {
     if (b.dataset.mode === (analysis ? 'analysis' : 'stocks')) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
@@ -459,8 +491,8 @@ function render() {
   $('#study').hidden = $('#holdSelect').hidden = !analysis;
   $('#columns').hidden = analysis;
   $('#quarter').innerHTML =
-    (analysis ? '<option value="all">Both quarters</option>' : '') +
-    quarters.map((q) => `<option value="${q}">${quarterLabel(q)}</option>`).join('');
+    quarters.map((q) => `<option value="${q}">${quarterLabel(q)}</option>`).join('') +
+    (analysis ? '<option value="all">Both quarters</option>' : '');
   $('#quarter').value = analysis ? studyQ : stockQ;
   if (analysis) {
     if (!study.sample(horizon, studyQ).length) horizon = 21;
@@ -475,11 +507,14 @@ function render() {
   }
   $('#grid').setAttribute('aria-label', analysis ? 'Returns after disclosure' : 'Electronics stocks');
   $('#context').textContent = analysis
-    ? 'Δ Total = Δ FII + Δ DII · Changes in pp'
-    : 'Δ Total = Δ FII + Δ DII · Percentage points (pp)';
+    ? 'From the first close after disclosure · Changes in pp'
+    : 'Δ Total = Δ FII + Δ DII · Percentage points (pp)' +
+      (['latestPrice', 'latestPE', 'latestCap', 'change'].some((k) => enabled.has(k))
+        ? ' · Latest prices ' + day(ends)
+        : '');
   $('#footnote').textContent = analysis
     ? 'Each case represents one stock in one quarter. These comparisons cannot establish cause and effect.'
-    : 'Changes use unrounded stakes. Select a company for prices, financials and filings.';
+    : 'Quarter-end values use results released later. Open a company for dates, prices and filings.';
   renderRows();
   updateLink();
 }
@@ -496,7 +531,7 @@ function historyTables(s) {
         prev = data[datesAvailable[i - 1]],
         info = disclosures[s.ticker][date];
       const diff = (k) => (prev ? holding(curr, k) - holding(prev, k) : null);
-      const extra = !['2026-03-31', '2026-06-30', '2026-09-30'].includes(date);
+      const extra = !calendar.quarters.some((q) => q.from === date || q.to === date);
       return [
         link(curr.src, day(date)) + (extra ? ' *' : ''),
         day(info.announced) + (info.revised ? ' (rev.)' : ''),
@@ -570,42 +605,44 @@ function returnTable(s) {
 function detail(s) {
   const notes = {
     HBLENGINE: `September 2025 revenue and profit use the half year less the ${link(hbl, 'June quarter')}.`,
-    SBCL: `Prior prices and EPS reflect the ${link(sbcl, '2-for-1 bonus issue')} on 24 December 2026.`,
+    SBCL: `Quarter-end prices and EPS use their original basis. Returns and monthly prices reflect the ${link(sbcl, '2-for-1 bonus issue')} on 24 December 2026.`,
     DATAPATTNS:
       'The company began reporting consolidated figures in September 2026. This comparison uses standalone results throughout.',
     SYRMA: 'March 2026 EPS reconciles to annual EPS less the December nine-month total.',
     NETWEB: 'March 2026 EPS reconciles to annual EPS less the December nine-month total.',
   };
-  const financials = [...s.results]
+  const financials = s.results
+    .filter((r) => r.period <= s.quarter)
     .reverse()
     .map((r) => [
       link(r.src, day(r.period + '-01').slice(2)),
       num(r.revenue),
       num(r.profit),
       share((100 * r.profit) / r.revenue),
-      num(r.eps),
+      num(r.eps == null ? null : r.eps * s.factor),
     ]);
-  const first = analysis ? dates.indexOf(s.startDate) : start;
-  const end = analysis ? dates.indexOf(s.endDate) : dates.length - 1;
+  const first = analysis ? dates.indexOf(s.startDate) : s.a;
+  const end = analysis ? dates.indexOf(s.endDate) : s.b;
   const stockLine = returns(s.prices, first).slice(0, end - first + 1),
     reference = returns(benchmark, first).slice(0, end - first + 1);
-  const span = analysis ? horizon + ' sessions' : period;
+  const span = analysis ? horizon + ' sessions' : fiscalLabel(s.quarter);
   show(
     s.name,
     `<div class="action"><span class="symbol">NSE · ${s.ticker} · ${s.isin}</span><button id="saveDetail"></button></div>
  <p>${s.description}</p>
  <h3>${s.segment}</h3>
- <div class="px">${cash(s.prices[end])}<small class="${tone(last(stockLine))}">${pct(last(stockLine))} · ${span}</small></div>
+ <div class="px">${cash(analysis ? s.prices[end] : s.price)}<small class="${tone(last(stockLine))}">${pct(last(stockLine))} · ${span}</small></div>
  <p class="sub">${day(dates[first])} to ${day(dates[end])} · ${s.ticker} in blue · Nifty 50 ${pct(last(reference))} dashed</p>
  <div class="chart" id="detailChart"></div>
  ${analysis ? returnTable(s) + ownershipTable(s) : ownershipTable(s) + returnTable(s)}
- <h3>Quarterly financials</h3>
+ <h3>Quarterly financials · ${fiscalLabel(s.quarter)}</h3>
  <p class="sub">${s.basis} · ₹ crore, except EPS in ₹. Select a period for its filing.</p>
  ${smallTable('Quarterly earnings', ['Period', 'Sales', 'PAT', 'Net margin', 'EPS'], financials)}
- <p class="sub">As of ${day(ends)} · Close ${cash(s.price)} · Market cap ₹${cr(s.cap)} cr · P/E ${ratio(s.pe)}</p>
+ <p class="sub">Quarter end · ${day(s.priceDate)} · Close ${cash(s.price)} · Market cap ₹${cr(s.cap)} cr · P/E ${ratio(s.pe)}</p>
+ <details><summary>Latest price and historical data</summary><p class="sub">Latest price snapshot · ${day(ends)} · Close ${cash(s.latestPrice)} · Market cap ₹${cr(s.latestCap)} cr · P/E ${ratio(s.latestPE)}</p>
  ${notes[s.ticker] ? '<p class="sub">' + notes[s.ticker] + '</p>' : ''}
- ${historyTables(s)}
- <div class="detailLinks">${link('https://www.nseindia.com/get-quotes/equity?symbol=' + s.ticker, 'NSE quote')} ${link(marketSource, 'Closing prices (ZIP)')} ${link(masterSource, 'Share counts (GZ)')}</div>`
+ ${historyTables(s)}</details>
+ <div class="detailLinks">${link('https://www.nseindia.com/get-quotes/equity?symbol=' + s.ticker, 'NSE quote')} ${link(archive + 'BhavCopy_NSE_CM_0_0_0_' + s.priceDate.replaceAll('-', '') + '_F_0000.csv.zip', 'Quarter close (ZIP)')} ${link(s.ownerTo.src, 'Quarter share counts')}</div>`
   );
   const btn = $('#saveDetail');
   function savedLabel() {
@@ -633,12 +670,13 @@ function methods() {
  <h3>How holdings change</h3>
  <p>For each ${link(nseCalendar, 'quarterly filing')}, we divide institutional shares by total shares. A rise from 4% to 5% is +1 percentage point (pp). Δ Total adds the unrounded changes in FII and DII. Domestic institutions include mutual funds, so we count them once. Capital changes or reclassification can also move a stake.</p>
  <h3>Returns after disclosure</h3>
- <p>Each case compares two consecutive quarter ends. March to June and June to September 2026 give two cases per stock. Additional reports appear in the company details. We use the later of the two NSE broadcast dates, including revisions, and start at the following trading day’s close. Choose a group in the summary to filter the stock table.</p>
+ <p>Each case compares two consecutive quarter ends. The latest completed quarter is selected by default. Choose Both quarters to pool the two observations per stock. Additional reports appear in the company details. We use the later of the two NSE broadcast dates, including revisions, and start at the following trading day’s close. Choose a group in the summary to filter the stock table.</p>
  <p>For each completed window, we divide the ending close by the starting close and subtract one. A session is one trading day. We compare the Nifty 50 price index over exactly the same dates. “Avg vs Nifty” averages each stock return less its benchmark in pp. “Positive” counts gains above zero, and “Beat Nifty” counts returns above the index. Averages give each case equal weight.</p>
- <p>Increases and decreases use the full reported precision. Small moves can reflect dilution. The same stock can appear twice, and many dates overlap. Only June has 63 complete sessions. With two quarters, group differences may reflect the market or company news. These comparisons cannot establish causation or predict returns.</p>
+ <p>Increases and decreases use the full reported precision. Small moves can reflect dilution. The same stock can appear twice, and many dates overlap. A disabled holding period has no complete observations in the selected quarter. With two quarters, group differences may reflect the market or company news. These comparisons cannot establish causation or predict returns.</p>
  <h3>Prices and financials</h3>
- <p>Price returns exclude dividends, fees and taxes. Historical prices and EPS for Shivalik Bimetal reflect its ${link(sbcl, 'bonus issue')}. Trailing P/E uses the last four quarters of basic EPS through September 2026. Market cap uses the closing price and issued shares. Sales and profit after tax (PAT) growth compare September 2026 with September 2025. Growth with a non-positive base and P/E with non-positive earnings are left blank.</p>
- <p>The quarter selector changes the ownership comparison and quarter return. Closing prices, trailing returns and financials in All stocks use the latest snapshot. Under Columns, choose the price return period or extra metrics. Each company links to its filings and ${link('https://mfscanner.com/', 'monthly fund balances')} where available.</p>
+ <p>Quarterly ownership, sales and profit after tax (PAT) compare the selected quarter with its immediate predecessor. QoQ growth uses a positive base. Where the previous quarter had a loss, see the rupee change under Δ PAT. YoY requires the corresponding quarter last year. Unavailable comparisons are blank in exports.</p>
+ <p>The quarter close is the last trading price of that quarter. Market cap multiplies this close by the shares in that quarter’s filing. P/E uses this price and four quarters of basic EPS ending in the selected quarter. The results became public later, so this is a retrospective valuation. P/E is blank for unavailable or non-positive earnings.</p>
+ <p>Returns exclude dividends, fees and taxes. For Shivalik Bimetal, returns use prices adjusted for the ${link(sbcl, 'bonus issue')}. Quarter-end prices and EPS use the original share basis. Optional latest prices and trailing returns end on ${day(ends)}. The company view links to filings and ${link('https://mfscanner.com/', 'monthly fund portfolios')} where available.</p>
  <h3>Sources</h3><div class="detailLinks">${link('https://www.nseindia.com/companies-listing/corporate-filings-shareholding-pattern', 'NSE shareholding filings')} ${link('https://www.nseindia.com/all-reports', 'NSE daily reports')} ${link(marketSource, '24 Dec close (ZIP)')} ${link(masterSource, 'Share master (GZ)')}</div>
  </div>`
   );
@@ -725,16 +763,23 @@ function download() {
     : [
         'Price date',
         'Close INR',
-        'Day %',
+        'Quarter final day %',
         'Market cap INR cr',
         'TTM EPS INR',
         'Trailing PE',
-        'Return from',
-        period + ' return %',
+        'Quarter return from',
+        'Quarter return to',
+        'Results period',
+        'Quarter EPS INR',
+        'Prior quarter sales INR cr',
+        'Sales QoQ %',
+        'Prior quarter PAT INR cr',
+        'PAT QoQ %',
+        'PAT change INR cr',
         'Basis',
-        'Sep 2026 sales INR cr',
+        'Sales INR cr',
         'Sales YoY %',
-        'Sep 2026 PAT INR cr',
+        'PAT INR cr',
         'PAT YoY %',
         'Net margin %',
         'Promoter %',
@@ -742,8 +787,18 @@ function download() {
         'MF %',
         'MF change pp',
         'Quarter return %',
+        'Prior results filing',
         'Results filing',
       ];
+  const optionalExport = analysis
+    ? []
+    : [
+        ['latestPrice', 'Latest close INR'],
+        ['latestCap', 'Latest market cap INR cr'],
+        ['latestPE', 'Latest PE'],
+        ['change', period + ' trailing return %'],
+      ].filter(([k]) => enabled.has(k));
+  if (optionalExport.length) extra.push('Latest date', ...optionalExport.map((x) => x[1]));
   const rows = visible.map((s) => {
     const q = calendar.quarters.find((q) => q.id === s.quarter);
     const prior = (k) => holding(s.ownerFrom, k);
@@ -763,14 +818,21 @@ function download() {
           s.excess > 0,
         ]
       : [
-          ends,
+          s.priceDate,
           s.price,
           s.daily,
           s.cap,
           s.ttm,
           s.pe,
-          dates[start],
-          s.change,
+          dates[s.a],
+          dates[s.b],
+          s.result.period,
+          s.eps,
+          s.prior.revenue,
+          s.salesQoQ,
+          s.prior.profit,
+          s.profitQoQ,
+          s.deltaProfit,
           s.basis,
           s.revenue,
           s.salesGrowth,
@@ -782,8 +844,10 @@ function download() {
           s.stake_mf,
           s.move_mf,
           s.quarterReturn,
-          last(s.results).src,
+          s.prior.src,
+          s.result.src,
         ];
+    if (optionalExport.length) extras.push(ends, ...optionalExport.map(([k]) => s[k]));
     return [
       s.ticker,
       s.name,
@@ -807,7 +871,11 @@ function download() {
       ...extras,
     ];
   });
-  saveFile([...columns, ...extra], rows, analysis ? 'returns-' + horizon + '-sessions' : 'stocks-' + stockQ);
+  saveFile(
+    [...columns, ...extra],
+    rows,
+    analysis ? 'returns-' + studyQ + '-' + horizon + '-sessions' : 'stocks-' + stockQ
+  );
 }
 $('#sector').innerHTML =
   '<option value="">All segments</option>' +
@@ -829,8 +897,8 @@ $('#search').oninput = $('#sector').onchange = () => {
   renderRows();
 };
 $('#quarter').onchange = (e) => {
-  if (analysis) studyQ = e.target.value;
-  else stockQ = e.target.value;
+  studyQ = e.target.value;
+  stockQ = studyQ === 'all' ? latest : studyQ;
   selected = '';
   render();
 };
@@ -859,6 +927,7 @@ document.addEventListener('click', (e) => {
   const bucket = e.target.closest('[data-bucket]')?.dataset.bucket;
   const tr = e.target.closest('tr[data-row]');
   if (d.mode) {
+    if (d.mode === 'analysis' && !analysis) studyQ = stockQ;
     analysis = d.mode === 'analysis';
     selected = '';
     render();
